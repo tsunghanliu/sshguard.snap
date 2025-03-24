@@ -34,5 +34,5 @@ if [ $(iptables -L | grep sshguard | wc -l) -eq 0 ]; then
 	ip6tables -w -I INPUT -j sshguard
 fi
 
-$SNAP/sbin/sshguard
+$SNAP/usr/sbin/sshguard
 

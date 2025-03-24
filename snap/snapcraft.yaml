@@ -14,7 +14,7 @@ description: |
 
 grade: stable
 confinement: strict
-base: core18
+base: core22
 
 apps:
     sshguard:
@@ -39,10 +39,12 @@ parts:
         #source-branch: v2.5.0
         source-commit: 0c8f3b6d2b4235b476492daa31b5392f459fc422
         source-depth: 1
+        autotools-configure-parameters:
+          - --prefix=/usr
         build-packages:
             - byacc
             - flex
-            - python-docutils
+            - python3-docutils
         stage-packages:
             - iptables
         override-build: |
