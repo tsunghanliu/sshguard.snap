@@ -1,0 +1,10 @@
+#!/bin/sh
+
+set -e
+
+# 2.5.0 migration
+## parsers are moved from $SNAP/libexec to $SNAP/usr/libexec
+## We want this to keep $SNAP without expansion
+# shellcheck disable=SC2016
+sed -i 's/$SNAP\/libexec\//$SNAP\/usr\/libexec\//g' "$SNAP_DATA/sshguard.conf"
+
