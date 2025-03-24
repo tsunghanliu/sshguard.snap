@@ -1,5 +1,5 @@
 name: sshguard-robertliu
-version: '2.4.2+1'
+version: '2.5.0+1'
 summary: Protects from brute force attacks against ssh
 description: |
   sshguard protects hosts from brute-force attacks against SSH and other services.
@@ -36,7 +36,8 @@ parts:
         plugin: autotools
         source: https://bitbucket.org/sshguard/sshguard.git
         source-type: git
-        source-branch: v2.4.2
+        #source-branch: v2.5.0
+        source-commit: 0c8f3b6d2b4235b476492daa31b5392f459fc422
         source-depth: 1
         build-packages:
             - byacc
