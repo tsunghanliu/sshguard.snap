@@ -69,10 +69,10 @@ Please check the [official document](https://www.sshguard.net/docs/) to understa
 
 ## Add whitelist IP addresses or domain names
 
-The whitelist is placed at `/var/snap/sshguard-robertliu/<rev>/whitelist`.
+The whitelist is placed at `/var/snap/sshguard-robertliu/<rev>/friends`.
 
 ```console
-$ sudo vi /var/snap/sshguard-robertliu/<rev>/whitelist
+$ sudo vi /var/snap/sshguard-robertliu/<rev>/friends
 # edit and save it
 ```
 
@@ -88,7 +88,7 @@ $ sudo snap logs sshguard-robertliu.sshguard
 Configuration files and log files are store at `/var/snap/sshguard-robertliu/<rev>/`, To modify or backup your configurations, you can backup the whole directory, or just pick some of files.
 ```console
 $ sudo cp /var/snap/sshguard-robertliu/<rev>/sshguard.conf $HOME
-$ sudo cp /var/snap/sshguard-robertliu/<rev>/whitelist $HOME
+$ sudo cp /var/snap/sshguard-robertliu/<rev>/friends $HOME
 ```
 
 Snapd will refresh snaps automatically by default. If you want to do it manually, use this command:
