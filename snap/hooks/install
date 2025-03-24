@@ -1,0 +1,10 @@
+#!/bin/sh
+
+set -e
+
+# prepare configuration files
+cp "$SNAP/etc/sshguard/sshguard.conf" "$SNAP_DATA/sshguard.conf"
+
+# prepare whitelist
+cp "$SNAP/etc/sshguard/whitelist" "$SNAP_DATA/friends"
+
