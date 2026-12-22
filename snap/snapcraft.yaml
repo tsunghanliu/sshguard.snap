@@ -1,10 +1,10 @@
 name: sshguard-robertliu
-version: '2.5.1+1'
+version: '2.6.0+1'
 summary: Protects from brute force attacks against ssh
 description: |
-  sshguard protects hosts from brute-force attacks against SSH and other services.
-  It aggregates system logs and blocks repeat offenders using one of several 
-  firewall backends, including iptables, ipfw, and pf.
+  Protects networked hosts from the today's widespread
+  brute force attacks against ssh servers. It detects such attacks
+  and blocks the author's address with a firewall rule.
 
     This snap does not have the capability to auto-connect the required
     interfaces. Please use the following commands to do so:
@@ -14,7 +14,7 @@ description: |
 
 grade: stable
 confinement: strict
-base: core22
+base: core24
 
 apps:
     sshguard:
@@ -36,19 +36,20 @@ parts:
         plugin: autotools
         source: https://bitbucket.org/sshguard/sshguard.git
         source-type: git
-        source-branch: v2.5.1
+        source-branch: v2.6.0
         source-depth: 1
         autotools-configure-parameters:
-          - --prefix=/usr
+            - --prefix=/usr
+            - --sysconfdir=/etc
         build-packages:
             - byacc
             - flex
             - python3-docutils
         stage-packages:
-            - iptables
+            - nftables
         override-build: |
             echo 'patching sshguard ...'
             sed -i 's/libexec="@libexecdir@"/libexec="\$SNAP@libexecdir@"/' src/sshguard.in
             sed -i 's/config="@sysconfdir@\/sshguard.conf"/config="\$SNAP_DATA\/sshguard.conf"/' src/sshguard.in
-            snapcraftctl build
+            craftctl default
 

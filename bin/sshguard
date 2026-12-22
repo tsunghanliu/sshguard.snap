@@ -4,35 +4,5 @@ set -e
 
 export SSHGUARD_DEBUG=1
 
-## set the XTABLES_LIBDIR when iptables is carried
-if [ -f "$SNAP/sbin/iptables" ]; then
-	case $SNAP_ARCH in
-		amd64)
-			ARCH_TRIPLET="x86_64-linux-gnu"
-			;;
-		armhf)
-			ARCH_TRIPLET="arm-linux-gnueabihf"
-			;;
-		arm64)
-			ARCH_TRIPLET="aarch64-linux-gnu"
-			;;
-		*)
-			ARCH_TRIPLET="$SNAP_ARCH-linux-gnu"
-			;;
-	esac
-
-	export XTABLES_LIBDIR="$SNAP/usr/lib/$ARCH_TRIPLET/xtables"
-fi
-
-## prepare a iptable chain
-if [ $(iptables -L | grep sshguard | wc -l) -eq 0 ]; then
-	# creating sshguard chain
-	iptables -w -N sshguard
-	ip6tables -w -N sshguard
-	# block ANY traffic from abusers
-	iptables -w -I INPUT -j sshguard
-	ip6tables -w -I INPUT -j sshguard
-fi
-
 $SNAP/usr/sbin/sshguard
 
