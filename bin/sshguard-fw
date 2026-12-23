@@ -1,0 +1,98 @@
+#!/bin/sh
+# Adaptive firewall backend supporting both nftables and iptables (UC16-UC26).
+set -eu
+
+IPT_DIR="${SSHGUARD_IPT_DIR:-/usr/sbin}"
+fw_err() { echo "sshguard-fw: $1" >&2; }
+require_fw_plug() {
+    fw_err "firewall access denied. Run: sudo snap connect sshguard-robertliu:firewall-control"
+    exit 1
+}
+
+# Returns: 0=supported, 1=permission denied, 2=unsupported
+probe_nft() {
+    command -v nft >/dev/null 2>&1 || return 2
+    nft_probe_err=""
+    if nft_probe_err=$(nft -f - 2>&1 <<'EOF'
+add table ip sshguard_probe
+add set ip sshguard_probe attackers { type ipv4_addr; flags interval; }
+delete table ip sshguard_probe
+EOF
+    ); then return 0; fi
+    printf '%s\n' "$nft_probe_err" | grep -qiE 'Operation not permitted|Permission denied' && return 1
+    return 2
+}
+
+run_nftables() {
+    # Remove stale tables left by unclean crashes so fw_init stays idempotent.
+    nft delete table ip sshguard >/dev/null 2>&1 || true
+    nft delete table ip6 sshguard >/dev/null 2>&1 || true
+    fw_err "using nftables backend (sshg-fw-nft-sets)"
+    exec "$SNAP/usr/libexec/sshg-fw-nft-sets"
+}
+
+ensure_chain() {
+    "$1" -w -n -L sshguard >/dev/null 2>&1 || "$1" -w -N sshguard
+    "$1" -w -C INPUT -j sshguard >/dev/null 2>&1 || "$1" -w -I INPUT -j sshguard
+}
+
+run_iptables() {
+    variant="$1"
+    ipt="${IPT_DIR}/iptables-${variant}"
+    ip6t="${IPT_DIR}/ip6tables-${variant}"
+    [ -x "$ipt" ] || { fw_err "$ipt not found"; exit 1; }
+    ipt_err=""
+    if ! ipt_err=$("$ipt" -w -n -L 2>&1 >/dev/null); then
+        printf '%s\n' "$ipt_err" | grep -qiE 'Operation not permitted|Permission denied' && require_fw_plug
+        fw_err "$ipt failed: $ipt_err"; exit 1
+    fi
+    ensure_chain "$ipt"
+    if [ -x "$ip6t" ] && "$ip6t" -w -n -L >/dev/null 2>&1; then
+        ensure_chain "$ip6t"
+    else
+        fw_err "IPv6 iptables (${variant}) unavailable; continuing with IPv4 only"
+    fi
+    PATH="$SNAP/libexec/iptables-${variant}-shim:$PATH"
+    export PATH
+    fw_err "using iptables backend (iptables-${variant}, sshg-fw-iptables)"
+    exec "$SNAP/usr/libexec/sshg-fw-iptables"
+}
+
+kernel_ge_5_10() {
+    rel="${SSHGUARD_KERNEL_RELEASE:-$(uname -r 2>/dev/null || echo 0.0)}"
+    maj=${rel%%.*}; rest=${rel#*.}; min=${rest%%[!0-9]*}
+    [ "${maj:-0}" -gt 5 ] || { [ "${maj:-0}" -eq 5 ] && [ "${min:-0}" -ge 10 ]; }
+}
+
+pick_iptables_variant() {
+    nft_ok=0; leg_ok=0
+    [ -x "${IPT_DIR}/iptables-nft" ] && "${IPT_DIR}/iptables-nft" -w -n -L >/dev/null 2>&1 && nft_ok=1
+    [ -x "${IPT_DIR}/iptables-legacy" ] && "${IPT_DIR}/iptables-legacy" -w -n -L >/dev/null 2>&1 && leg_ok=1
+    [ "$nft_ok" -eq 1 ] || { echo legacy; return 0; }
+    [ "$leg_ok" -eq 1 ] || { echo nft; return 0; }
+    nft_rules=$("${IPT_DIR}/iptables-nft" -w -S 2>/dev/null | grep -c . || true)
+    leg_rules=$("${IPT_DIR}/iptables-legacy" -w -S 2>/dev/null | grep -c . || true)
+    [ "$nft_rules" -gt 3 ] && [ "$leg_rules" -le 3 ] && { echo nft; return 0; }
+    [ "$leg_rules" -gt 3 ] && [ "$nft_rules" -le 3 ] && { echo legacy; return 0; }
+    kernel_ge_5_10 && echo nft || echo legacy
+}
+
+mode=$(snapctl get firewall-backend 2>/dev/null || true)
+[ -n "$mode" ] || mode="auto"
+case "$mode" in
+    auto)
+        rc=0; probe_nft || rc=$?
+        [ "$rc" -eq 0 ] && run_nftables
+        [ "$rc" -eq 1 ] && require_fw_plug
+        fw_err "nftables unavailable (${nft_probe_err:-unsupported}); falling back to iptables-legacy"
+        run_iptables legacy ;;
+    nftables)
+        rc=0; probe_nft || rc=$?
+        [ "$rc" -eq 0 ] && run_nftables
+        [ "$rc" -eq 1 ] && require_fw_plug
+        fw_err "nftables backend unavailable: ${nft_probe_err:-nft not found}"; exit 1 ;;
+    iptables)        run_iptables "$(pick_iptables_variant)" ;;
+    iptables-nft)    run_iptables nft ;;
+    iptables-legacy) run_iptables legacy ;;
+    *) fw_err "invalid firewall-backend '$mode' (expected: auto, nftables, iptables, iptables-nft, iptables-legacy)"; exit 1 ;;
+esac
