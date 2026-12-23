@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+
+if [ -n "${SNAP:-}" ]; then
+    PATH="$SNAP/usr/sbin:$SNAP/usr/bin:$SNAP/sbin:$SNAP/bin:$PATH"
+    export PATH
+fi
+
+backend=$(snapctl get firewall-backend 2>/dev/null || true)
+case "$backend" in
+    ""|auto|nftables|iptables|iptables-nft|iptables-legacy) ;;
+    *)
+        echo "Invalid firewall-backend '$backend'. Expected: auto, nftables, iptables, iptables-nft, or iptables-legacy" >&2
+        exit 1
+        ;;
+esac
+
+debug=$(snapctl get debug 2>/dev/null || true)
+case "$debug" in
+    ""|true|false) ;;
+    *)
+        echo "Invalid debug '$debug'. Expected: true or false" >&2
+        exit 1
+        ;;
+esac
+
+svc="${SNAP_INSTANCE_NAME:-sshguard-robertliu}.sshguard"
+if snapctl services "$svc" 2>/dev/null | grep -qE '[[:space:]]active([[:space:]]|$)'; then
+    snapctl restart "$svc"
+fi

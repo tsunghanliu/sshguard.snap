@@ -1,0 +1,47 @@
+#!/bin/sh
+set -eu
+
+if [ -n "${SNAP:-}" ]; then
+    PATH="$SNAP/usr/sbin:$SNAP/usr/bin:$SNAP/sbin:$SNAP/bin:$PATH"
+    export PATH
+fi
+
+conf="$SNAP_DATA/sshguard.conf"
+if [ ! -f "$conf" ]; then
+    cp "$SNAP/etc/sshguard/sshguard.conf" "$conf"
+fi
+if [ ! -f "$SNAP_DATA/friends" ] && [ ! -f "$SNAP_DATA/whitelist" ]; then
+    cp "$SNAP/etc/sshguard/whitelist" "$SNAP_DATA/friends"
+fi
+
+# Era 1-2: parsers/backends moved from $SNAP/libexec to $SNAP/usr/libexec.
+# Keep literal $SNAP without expansion.
+# shellcheck disable=SC2016
+sed -i 's|\$SNAP/libexec/|\$SNAP/usr/libexec/|g' "$conf"
+
+# Era 1-4: migrate unmodified default BACKEND to adaptive sshguard-fw wrapper.
+# shellcheck disable=SC2016
+sed -i \
+    -e 's|^BACKEND="\$SNAP/usr/libexec/sshg-fw-iptables"$|BACKEND="$SNAP/bin/sshguard-fw"|' \
+    -e 's|^BACKEND="\$SNAP/usr/libexec/sshg-fw-nft-sets"$|BACKEND="$SNAP/bin/sshguard-fw"|' \
+    "$conf"
+
+# Era 2-4: migrate unmodified default LOGREADER to sshguard-logreader (adds sshd-session).
+# shellcheck disable=SC2016
+sed -i \
+    's|^LOGREADER="LANG=C /bin/journalctl -afb -p info -n1 -t sshd -o cat"$|LOGREADER="$SNAP/bin/sshguard-logreader -t sshd -t sshd-session"|' \
+    "$conf"
+
+# Era 1: migrate default FILES="/var/log/auth.log" on journal-only systems (e.g. Ubuntu Core).
+auth_log="${SSHGUARD_AUTH_LOG:-/var/log/auth.log}"
+if ! grep -q '^LOGREADER=' "$conf" && \
+   grep -q '^FILES="/var/log/auth\.log"$' "$conf" && \
+   [ ! -f "$auth_log" ]; then
+    # shellcheck disable=SC2016
+    sed -i \
+        's|^FILES="/var/log/auth\.log"$|#FILES="/var/log/auth.log"\nLOGREADER="$SNAP/bin/sshguard-logreader -t sshd -t sshd-session"|' \
+        "$conf"
+fi
+
+# Era 1 & Era 4: disable PID_FILE so crashes/SIGKILL cannot block systemd restarts.
+sed -i 's|^PID_FILE=|#PID_FILE=|' "$conf"

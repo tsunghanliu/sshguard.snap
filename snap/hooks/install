@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+if [ -n "${SNAP:-}" ]; then
+    PATH="$SNAP/usr/sbin:$SNAP/usr/bin:$SNAP/sbin:$SNAP/bin:$PATH"
+    export PATH
+fi
+
+if [ ! -f "$SNAP_DATA/sshguard.conf" ]; then
+    cp "$SNAP/etc/sshguard/sshguard.conf" "$SNAP_DATA/sshguard.conf"
+fi
+
+if [ ! -f "$SNAP_DATA/friends" ] && [ ! -f "$SNAP_DATA/whitelist" ]; then
+    cp "$SNAP/etc/sshguard/whitelist" "$SNAP_DATA/friends"
+fi
