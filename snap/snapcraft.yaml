@@ -1,10 +1,10 @@
 name: sshguard-robertliu
-version: '2.5.0+1'
+version: '2.6.0+1'
 summary: Protects from brute force attacks against ssh
 description: |
-  sshguard protects hosts from brute-force attacks against SSH and other services.
-  It aggregates system logs and blocks repeat offenders using one of several 
-  firewall backends, including iptables, ipfw, and pf.
+  Protects networked hosts from the today's widespread
+  brute force attacks against ssh servers. It detects such attacks
+  and blocks the author's address with a firewall rule.
 
     This snap does not have the capability to auto-connect the required
     interfaces. Please use the following commands to do so:
@@ -14,13 +14,32 @@ description: |
 
 grade: stable
 confinement: strict
-base: core22
+base: core26
+assumes:
+    - snapd2.55.5
+
+platforms:
+    amd64:
+    arm64:
+    armhf:
+    ppc64el:
+    s390x:
+
+environment:
+    PATH: "$SNAP/usr/sbin:$SNAP/usr/bin:$SNAP/sbin:$SNAP/bin:$PATH"
+    LD_PRELOAD: "$SNAP/usr/lib/libuc16-compat.so"
 
 apps:
     sshguard:
         command: bin/sshguard
         daemon: simple
+        restart-condition: on-failure
+        restart-delay: 5s
         plugs: [firewall-control, log-observe]
+
+    nft:
+        command: usr/sbin/nft
+        plugs: [firewall-control]
 
 parts:
     common:
@@ -36,17 +55,78 @@ parts:
         plugin: autotools
         source: https://bitbucket.org/sshguard/sshguard.git
         source-type: git
-        source-branch: v2.4.3
+        source-tag: v2.6.0
         source-depth: 1
+        autotools-configure-parameters:
+            - --prefix=/usr
+            - --sysconfdir=/etc
         build-packages:
             - byacc
             - flex
             - python3-docutils
         stage-packages:
-            - iptables
+            - nftables
+            - liblz4-1
+            - liblzma5
+            - libzstd1
         override-build: |
             echo 'patching sshguard ...'
             sed -i 's/libexec="@libexecdir@"/libexec="\$SNAP@libexecdir@"/' src/sshguard.in
             sed -i 's/config="@sysconfdir@\/sshguard.conf"/config="\$SNAP_DATA\/sshguard.conf"/' src/sshguard.in
+            sed -i 's/^wait$/wait $!/' src/sshguard.in
             craftctl default
+
+    uc16-coreutils:
+        plugin: nil
+        stage-packages:
+            - gnu-coreutils
+        organize:
+            usr/bin/gnubasename: usr/bin/basename
+            usr/bin/gnucat: usr/bin/cat
+            usr/bin/gnucp: usr/bin/cp
+            usr/bin/gnuenv: usr/bin/env
+            usr/bin/gnumkdir: usr/bin/mkdir
+            usr/bin/gnumktemp: usr/bin/mktemp
+            usr/bin/gnumv: usr/bin/mv
+            usr/bin/gnurm: usr/bin/rm
+            usr/bin/gnusleep: usr/bin/sleep
+            usr/bin/gnutail: usr/bin/tail
+            usr/bin/gnutr: usr/bin/tr
+            usr/bin/gnuuname: usr/bin/uname
+        stage:
+            - usr/bin/basename
+            - usr/bin/cat
+            - usr/bin/cp
+            - usr/bin/env
+            - usr/bin/mkdir
+            - usr/bin/mktemp
+            - usr/bin/mv
+            - usr/bin/rm
+            - usr/bin/sleep
+            - usr/bin/tail
+            - usr/bin/tr
+            - usr/bin/uname
+
+    uc16-compat:
+        plugin: nil
+        source: uc16-compat
+        build-packages:
+            - gcc
+            - libc6-dev
+        override-build: |
+            mkdir -p "$CRAFT_PART_INSTALL/usr/lib"
+            gcc -shared -fPIC -O2 -Wall -Wextra \
+                -o "$CRAFT_PART_INSTALL/usr/lib/libuc16-compat.so" \
+                uc16-compat.c
+
+    iptables-shims:
+        plugin: nil
+        override-build: |
+            for mode in nft legacy; do
+                dir="$CRAFT_PART_INSTALL/libexec/iptables-${mode}-shim"
+                mkdir -p "$dir"
+                printf '#!/bin/sh\nexec /usr/sbin/iptables-%s "$@"\n' "$mode" > "$dir/iptables"
+                printf '#!/bin/sh\nexec /usr/sbin/ip6tables-%s "$@"\n' "$mode" > "$dir/ip6tables"
+                chmod 0755 "$dir/iptables" "$dir/ip6tables"
+            done
 
