@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck squashfs-tools
+
+      - name: Lint shell scripts
+        run: shellcheck bin/* snap/hooks/* tests/*.sh
+
+      - name: Run hook and wrapper unit tests
+        run: |
+          tests/test-hooks.sh
+          tests/test-wrappers.sh
+
+      - name: Verify core26 journalctl across Ubuntu 16.04-26.04 journals
+        run: tests/test-journal-compat.sh
+
+  build-snap:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build sshguard-robertliu snap
+        id: build
+        uses: snapcore/action-build@v1
+        with:
+          snapcraft-channel: latest/stable
+
+      - name: Verify staged snap contents
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq squashfs-tools
+          listing=$(unsquashfs -l "${{ steps.build.outputs.snap }}")
+          for path in \
+            bin/sshguard bin/sshguard-fw bin/sshguard-logreader \
+            usr/sbin/sshguard usr/sbin/nft \
+            usr/libexec/sshg-fw-nft-sets usr/libexec/sshg-fw-iptables \
+            usr/lib/libuc16-compat.so \
+            usr/bin/basename usr/bin/cat usr/bin/cp usr/bin/uname \
+            libexec/iptables-nft-shim/iptables libexec/iptables-legacy-shim/iptables \
+            liblz4.so.1 liblzma.so.5 libzstd.so.1; do
+            printf '%s\n' "$listing" | grep -qF "$path" || {
+              echo "MISSING in snap: $path" >&2
+              exit 1
+            }
+          done
+
+      - name: Upload snap artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sshguard-robertliu-amd64
+          path: ${{ steps.build.outputs.snap }}
+          retention-days: 14
