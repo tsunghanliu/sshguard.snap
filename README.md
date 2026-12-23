@@ -4,16 +4,16 @@
 
 **This snap is NOT official.** That's why there is a postfix string `-robertliu` appended to the snap name.
 
-[sshguard](https://www.sshguard.net/) protects hosts from brute-force attacks against SSH and other services. It aggregates system logs and blocks repeat offenders using one of several firewall backends, including iptables, ipfw, and pf.
+[sshguard](https://www.sshguard.net/) protects hosts from brute-force attacks against SSH and other services. It aggregates system logs and blocks repeat offenders using a firewall backend.
 
-Although sshguard supports ipfw, pf and other firewall backends, this snap only enables the iptables backend in this snap.
+This single `base: core26` snap supports **Ubuntu Core 16 through Ubuntu Core 26** (as well as classic Ubuntu) and supports **both `nftables` and `iptables`** (`iptables-nft` and `iptables-legacy`) firewall backends.
 
 # Build
 
-To build the snap, you have to use *snapcraft*. Read the official [document](http://snapcraft.io/docs/build-snaps/) for the details. This command will produce a file named `sshguard_<ver>_<arch>.snap`. `<ver>` means the version number and `<arch>` stands for the architecture of target machines.
+To build the snap, use *snapcraft*. Read the official [document](https://snapcraft.io/docs/build-snaps/) for details. This command produces `sshguard-robertliu_<ver>_<arch>.snap`.
 
-```
-$ snapcraft snap
+```console
+$ snapcraft pack
 ```
 
 # Installation
@@ -59,7 +59,33 @@ These interfaces **MUST** be correctly configured, otherwise the services will n
 ```console
 $ sudo snap connect sshguard-robertliu:firewall-control
 $ sudo snap connect sshguard-robertliu:log-observe
-$ sudo snap restart sshguard-robertliu
+$ sudo snap restart sshguard-robertliu.sshguard
+```
+
+## Configure firewall backend and debug logging
+
+By default (`firewall-backend=auto`), the snap probes `nftables` interval sets and automatically falls back to `iptables-legacy` on kernels without `nftables` support. You can override the backend or enable verbose debug logging via `snap set`:
+
+```console
+# Firewall backend: auto (default), nftables, iptables, iptables-nft, iptables-legacy
+$ sudo snap set sshguard-robertliu firewall-backend=nftables
+$ sudo snap set sshguard-robertliu firewall-backend=iptables
+
+# Enable or disable SSHGUARD_DEBUG
+$ sudo snap set sshguard-robertliu debug=true
+$ sudo snap set sshguard-robertliu debug=false
+```
+
+To inspect blocked addresses (the snap exports its bundled `nft` as `sshguard-robertliu.nft` for Ubuntu Core hosts without a host `nft` binary):
+
+```console
+# When using nftables (optional: sudo snap alias sshguard-robertliu.nft nft)
+$ sudo sshguard-robertliu.nft list table ip sshguard
+$ sudo sshguard-robertliu.nft list table ip6 sshguard
+
+# When using iptables
+$ sudo iptables -n -L sshguard
+$ sudo ip6tables -n -L sshguard
 ```
 
 ## Configure sshguard
@@ -67,12 +93,27 @@ $ sudo snap restart sshguard-robertliu
 The configuration file is at `/var/snap/sshguard-robertliu/<rev>/sshguard.conf`.
 Please check the [official document](https://www.sshguard.net/docs/) to understand the parameters.
 
+### Monitor additional services
+
+`sshguard` includes built-in parsers for many services beyond SSH (such as `sendmail`, `postfix`, `dovecot`, `exim`, `vsftpd`, `proftpd`, `openvpn`, `gitea`, `mysql`, `cockpit`, and Apache/Nginx HTTP logs).
+
+- **Services logging to `systemd-journald`:** append `-t <identifier>` (or `-u <unit>` / `SYSLOG_FACILITY=...`) to `LOGREADER` in `/var/snap/sshguard-robertliu/current/sshguard.conf`:
+  ```sh
+  LOGREADER="$SNAP/bin/sshguard-logreader -t sshd -t sshd-session -t sendmail -t postfix -t dovecot"
+  ```
+- **Services logging to files under `/var/log/` (e.g., Apache, Nginx):** set `FILES` in `sshguard.conf` (can be used alone or together with `LOGREADER`; readable via the `log-observe` plug):
+  ```sh
+  FILES="/var/log/apache2/access.log /var/log/nginx/access.log"
+  ```
+
+After editing `sshguard.conf`, restart the service (`sudo snap restart sshguard-robertliu.sshguard`). Custom `LOGREADER` and `FILES` entries are preserved across snap refreshes. Note that `log-observe` only grants read access to `/run/log/journal/**` and `/var/log/**`, and `sshguard` applies global thresholds and IP blocks across all monitored services.
+
 ## Add whitelist IP addresses or domain names
 
-The whitelist is placed at `/var/snap/sshguard-robertliu/<rev>/whitelist`.
+The whitelist is placed at `/var/snap/sshguard-robertliu/<rev>/friends`.
 
 ```console
-$ sudo vi /var/snap/sshguard-robertliu/<rev>/whitelist
+$ sudo vi /var/snap/sshguard-robertliu/<rev>/friends
 # edit and save it
 ```
 
@@ -88,7 +129,7 @@ $ sudo snap logs sshguard-robertliu.sshguard
 Configuration files and log files are store at `/var/snap/sshguard-robertliu/<rev>/`, To modify or backup your configurations, you can backup the whole directory, or just pick some of files.
 ```console
 $ sudo cp /var/snap/sshguard-robertliu/<rev>/sshguard.conf $HOME
-$ sudo cp /var/snap/sshguard-robertliu/<rev>/whitelist $HOME
+$ sudo cp /var/snap/sshguard-robertliu/<rev>/friends $HOME
 ```
 
 Snapd will refresh snaps automatically by default. If you want to do it manually, use this command:
@@ -96,13 +137,13 @@ Snapd will refresh snaps automatically by default. If you want to do it manually
 $ sudo snap refresh sshguard-robertliu
 ```
 
-To restore the settings, copy the file to the `/var/snap/sshguard/<rev>/`
+To restore the settings, copy the file to `/var/snap/sshguard-robertliu/<rev>/`
 ```console
 # restore configuration files
 $ sudo cp $HOME/sshguard.conf /var/snap/sshguard-robertliu/<rev>/
-$ sudo cp $HOME/whitelist /var/snap/sshguard-robertliu/<rev>/
+$ sudo cp $HOME/friends /var/snap/sshguard-robertliu/<rev>/
 # restart services
-$ sudo snap restart snap.sshguard-robertliu.sshguard
+$ sudo snap restart sshguard-robertliu.sshguard
 ```
 
 # Uninstall sshguard snap
