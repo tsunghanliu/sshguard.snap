@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+
+if [ -n "${SNAP:-}" ]; then
+    PATH="$SNAP/usr/sbin:$SNAP/usr/bin:$SNAP/sbin:$SNAP/bin:$PATH"
+    export PATH
+fi
+
+svc="${SNAP_INSTANCE_NAME:-sshguard-robertliu}.sshguard"
+if snapctl services "$svc" 2>/dev/null | grep -qE '[[:space:]](enabled|active)([[:space:]]|$)'; then
+    snapctl stop --disable "$svc" 2>/dev/null || true
+fi

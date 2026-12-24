@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+if [ -n "${SNAP:-}" ]; then
+    PATH="$SNAP/usr/sbin:$SNAP/usr/bin:$SNAP/sbin:$SNAP/bin:$PATH"
+    export PATH
+fi
+
+if snapctl is-connected firewall-control 2>/dev/null && \
+   snapctl is-connected log-observe 2>/dev/null; then
+    svc="${SNAP_INSTANCE_NAME:-sshguard-robertliu}.sshguard"
+    snapctl start --enable "$svc"
+fi

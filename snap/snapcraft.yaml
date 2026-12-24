@@ -7,10 +7,10 @@ description: |
   and blocks the author's address with a firewall rule.
 
     This snap does not have the capability to auto-connect the required
-    interfaces. Please use the following commands to do so:
+    interfaces. The service is disabled on fresh install and starts
+    automatically once both interfaces are connected:
       $ sudo snap connect sshguard-robertliu:firewall-control
       $ sudo snap connect sshguard-robertliu:log-observe
-      $ sudo snap restart sshguard-robertliu
 
 grade: stable
 confinement: strict
@@ -33,6 +33,7 @@ apps:
     sshguard:
         command: bin/sshguard
         daemon: simple
+        install-mode: disable
         restart-condition: on-failure
         restart-delay: 5s
         plugs: [firewall-control, log-observe]
