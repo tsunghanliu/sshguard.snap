@@ -50,6 +50,8 @@ jobs:
             usr/lib/libuc16-compat.so \
             usr/bin/basename usr/bin/cat usr/bin/cp usr/bin/uname \
             libexec/iptables-nft-shim/iptables libexec/iptables-legacy-shim/iptables \
+            meta/hooks/connect-plug-firewall-control meta/hooks/connect-plug-log-observe \
+            meta/hooks/disconnect-plug-firewall-control meta/hooks/disconnect-plug-log-observe \
             liblz4.so.1 liblzma.so.5 libzstd.so.1; do
             printf '%s\n' "$listing" | grep -qF "$path" || {
               echo "MISSING in snap: $path" >&2

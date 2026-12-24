@@ -54,12 +54,11 @@ $ sudo snap install --dangerous sshguard-robertliu_<ver>_<arch>.snap
 
 ## Configure interfaces
 
-These interfaces **MUST** be correctly configured, otherwise the services will not start successfully.
+On a fresh install, the `sshguard` service is disabled by default so it does not fail before the required interfaces are connected. Connecting both interfaces automatically enables and starts the service (disconnecting either interface cleanly stops and disables it):
 
 ```console
 $ sudo snap connect sshguard-robertliu:firewall-control
 $ sudo snap connect sshguard-robertliu:log-observe
-$ sudo snap restart sshguard-robertliu.sshguard
 ```
 
 ## Configure firewall backend and debug logging

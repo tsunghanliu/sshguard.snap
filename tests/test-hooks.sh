@@ -16,8 +16,10 @@ cat > "$TMP/bin/snapctl" <<'EOF'
 #!/bin/sh
 case "$1" in
     get) eval "printf '%s\n' \"\${MOCK_CFG_$(printf '%s' "$2" | tr '-' '_')-}\"" ;;
-    services) printf 'Service Startup Current Notes\nsshguard-robertliu.sshguard enabled %s -\n' "${MOCK_SVC_STATE:-inactive}" ;;
+    services) printf 'Service Startup Current Notes\nsshguard-robertliu.sshguard %s %s -\n' "${MOCK_SVC_STARTUP:-enabled}" "${MOCK_SVC_STATE:-inactive}" ;;
     restart) printf 'restarted:%s\n' "$2" > "$MOCK_RESTART_LOG" ;;
+    is-connected) eval "[ \"\${MOCK_PLUG_$(printf '%s' "$2" | tr '-' '_')-0}\" = 1 ]" ;;
+    start|stop) printf '%s\n' "$*" > "$MOCK_CTL_LOG" ;;
 esac
 EOF
 chmod 0755 "$TMP/bin/snapctl"
@@ -91,5 +93,20 @@ printf 'BACKEND="/usr/local/bin/my-fw"\nLOGREADER="LANG=C /usr/bin/journalctl -a
 SNAP_DATA="$d" "$REPO_ROOT/snap/hooks/post-refresh"
 assert_grep 'BACKEND="/usr/local/bin/my-fw"' "$d/sshguard.conf"
 assert_grep 'LOGREADER="LANG=C /usr/bin/journalctl -afb -t sshd -t postfix -o cat"' "$d/sshguard.conf"
+
+# 6. interface hooks: auto-enable/start when both plugs connected, stop/disable on disconnect
+MOCK_PLUG_firewall_control=1 MOCK_PLUG_log_observe=0 MOCK_CTL_LOG="$TMP/ctl.log" \
+    "$REPO_ROOT/snap/hooks/connect-plug-firewall-control"
+test ! -f "$TMP/ctl.log"
+MOCK_PLUG_firewall_control=1 MOCK_PLUG_log_observe=1 MOCK_CTL_LOG="$TMP/ctl.log" \
+    "$REPO_ROOT/snap/hooks/connect-plug-log-observe"
+assert_grep 'start --enable sshguard-robertliu.sshguard' "$TMP/ctl.log"
+rm -f "$TMP/ctl.log"
+MOCK_SVC_STARTUP=disabled MOCK_SVC_STATE=inactive MOCK_CTL_LOG="$TMP/ctl.log" \
+    "$REPO_ROOT/snap/hooks/disconnect-plug-log-observe"
+test ! -f "$TMP/ctl.log"
+MOCK_SVC_STARTUP=enabled MOCK_SVC_STATE=active MOCK_CTL_LOG="$TMP/ctl.log" \
+    "$REPO_ROOT/snap/hooks/disconnect-plug-firewall-control"
+assert_grep 'stop --disable sshguard-robertliu.sshguard' "$TMP/ctl.log"
 
 echo "PASS: all hook tests succeeded"
