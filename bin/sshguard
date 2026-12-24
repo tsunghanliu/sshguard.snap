@@ -1,52 +1,25 @@
 #!/bin/sh
+set -eu
 
-set -e
-
-CONF="sshguard.conf"
-WHITELIST="whitelist"
-
-export SSHGUARD_DEBUG=1
-
-## set the XTABLES_LIBDIR when iptables is carried
-if [ -f "$SNAP/sbin/iptables" ]; then
-	case $SNAP_ARCH in
-		amd64)
-			ARCH_TRIPLET="x86_64-linux-gnu"
-			;;
-		armhf)
-			ARCH_TRIPLET="arm-linux-gnueabihf"
-			;;
-		arm64)
-			ARCH_TRIPLET="aarch64-linux-gnu"
-			;;
-		*)
-			ARCH_TRIPLET="$SNAP_ARCH-linux-gnu"
-			;;
-	esac
-
-	export XTABLES_LIBDIR="$SNAP/usr/lib/$ARCH_TRIPLET/xtables"
+if [ -n "${SNAP:-}" ]; then
+    PATH="$SNAP/usr/sbin:$SNAP/usr/bin:$SNAP/sbin:$SNAP/bin:$PATH"
+    export PATH
 fi
 
-## prepare configuration files
-if [ ! -f $SNAP_DATA/$CONF ]; then
-	cp $SNAP/etc/sshguard/$CONF $SNAP_DATA/$CONF
-else
-	sed -i 's/^PID_FILE=/#PID_FILE=/' $SNAP_DATA/$CONF
+if [ "$(snapctl get debug 2>/dev/null || true)" = "true" ]; then
+    export SSHGUARD_DEBUG=1
 fi
 
-if [ ! -f $SNAP_DATA/$WHITELIST ]; then
-	cp $SNAP/etc/sshguard/$WHITELIST $SNAP_DATA/$WHITELIST
+# Self-heal if config or whitelist was manually removed.
+if [ ! -f "$SNAP_DATA/sshguard.conf" ]; then
+    cp "$SNAP/etc/sshguard/sshguard.conf" "$SNAP_DATA/sshguard.conf"
+fi
+if [ ! -f "$SNAP_DATA/friends" ] && [ ! -f "$SNAP_DATA/whitelist" ]; then
+    cp "$SNAP/etc/sshguard/whitelist" "$SNAP_DATA/friends"
 fi
 
-## prepare a iptable chain
-if [ $(iptables -L | grep sshguard | wc -l) -eq 0 ]; then
-	# creating sshguard chain
-	iptables -w -N sshguard
-	ip6tables -w -N sshguard
-	# block ANY traffic from abusers
-	iptables -w -I INPUT -j sshguard
-	ip6tables -w -I INPUT -j sshguard
+if grep -q '^LOGREADER=.*sshguard-logreader' "$SNAP_DATA/sshguard.conf" 2>/dev/null; then
+    "$SNAP/bin/sshguard-logreader" --preflight-only
 fi
 
-$SNAP/sbin/sshguard
-
+exec "$SNAP/usr/sbin/sshguard"

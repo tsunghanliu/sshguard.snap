@@ -1,0 +1,52 @@
+#!/bin/sh
+# Decoupled journald reader for sshguard across Ubuntu Core 16-26.
+set -eu
+
+find_journalctl() {
+    for cand in "${SNAP:-}/usr/bin/journalctl" /usr/bin/journalctl /bin/journalctl; do
+        if [ -x "$cand" ]; then
+            printf '%s\n' "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
+JOURNALCTL=$(find_journalctl) || {
+    echo "sshguard-logreader: journalctl binary not found" >&2
+    exit 1
+}
+
+# Preflight: verify host journal access (log-observe) and format compatibility.
+probe_err=""
+if ! probe_err=$(SYSTEMD_LOG_LEVEL=warning "$JOURNALCTL" --no-pager -n 0 2>&1 >/dev/null); then
+    if printf '%s\n' "$probe_err" | grep -qiE 'Permission denied|insufficient permissions'; then
+        echo "sshguard-logreader: cannot read system journal." >&2
+        echo "Run: sudo snap connect sshguard-robertliu:log-observe" >&2
+    else
+        echo "sshguard-logreader: journalctl preflight failed: $probe_err" >&2
+    fi
+    exit 1
+fi
+
+if printf '%s\n' "$probe_err" | grep -qiE 'Permission denied|insufficient permissions'; then
+    echo "sshguard-logreader: cannot read system journal." >&2
+    echo "Run: sudo snap connect sshguard-robertliu:log-observe" >&2
+    exit 1
+fi
+
+if printf '%s\n' "$probe_err" | grep -qiE 'incompatible flags|Protocol not supported|dlopen|liblz4|liblzma|libzstd'; then
+    echo "sshguard-logreader: journal format/codec warning detected:" >&2
+    printf '%s\n' "$probe_err" >&2
+    "$JOURNALCTL" --version >&2 || true
+fi
+
+if [ "${1:-}" = "--preflight-only" ]; then
+    exit 0
+fi
+
+if [ "$#" -eq 0 ]; then
+    set -- -t sshd -t sshd-session
+fi
+
+exec env LANG=C "$JOURNALCTL" -afb -p info -n1 -o cat "$@"
