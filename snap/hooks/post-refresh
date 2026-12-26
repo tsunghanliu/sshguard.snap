@@ -7,41 +7,238 @@ if [ -n "${SNAP:-}" ]; then
 fi
 
 conf="$SNAP_DATA/sshguard.conf"
+tmpl="$SNAP/etc/sshguard/sshguard.conf"
+ver_file="$SNAP_DATA/.migration-version"
+target_ver="${SNAP_VERSION:-2.6.0+2}"
+
 if [ ! -f "$conf" ]; then
-    cp "$SNAP/etc/sshguard/sshguard.conf" "$conf"
+    cp "$tmpl" "$conf"
 fi
 if [ ! -f "$SNAP_DATA/friends" ] && [ ! -f "$SNAP_DATA/whitelist" ]; then
     cp "$SNAP/etc/sshguard/whitelist" "$SNAP_DATA/friends"
 fi
 
-# Era 1-2: parsers/backends moved from $SNAP/libexec to $SNAP/usr/libexec.
-# Keep literal $SNAP without expansion.
-# shellcheck disable=SC2016
-sed -i 's|\$SNAP/libexec/|\$SNAP/usr/libexec/|g' "$conf"
+# Compare two "<major>.<minor>.<patch>[+<edition>]" versions (optional leading 'v').
+# Returns 0 if $1 < $2, 1 otherwise.
+version_lt() {
+    a=${1#v}; b=${2#v}
+    case "$a" in *+*) a_base=${a%%+*}; a_ed=${a#*+} ;; *) a_base=$a; a_ed=0 ;; esac
+    case "$b" in *+*) b_base=${b%%+*}; b_ed=${b#*+} ;; *) b_base=$b; b_ed=0 ;; esac
 
-# Era 1-4: migrate unmodified default BACKEND to adaptive sshguard-fw wrapper.
-# shellcheck disable=SC2016
-sed -i \
-    -e 's|^BACKEND="\$SNAP/usr/libexec/sshg-fw-iptables"$|BACKEND="$SNAP/bin/sshguard-fw"|' \
-    -e 's|^BACKEND="\$SNAP/usr/libexec/sshg-fw-nft-sets"$|BACKEND="$SNAP/bin/sshguard-fw"|' \
-    "$conf"
+    IFS='.' read -r a1 a2 a3 <<EOF
+$a_base
+EOF
+    IFS='.' read -r b1 b2 b3 <<EOF
+$b_base
+EOF
+    a1=${a1:-0}; a2=${a2:-0}; a3=${a3:-0}; a_ed=${a_ed:-0}
+    b1=${b1:-0}; b2=${b2:-0}; b3=${b3:-0}; b_ed=${b_ed:-0}
 
-# Era 2-4: migrate unmodified default LOGREADER to sshguard-logreader (adds sshd-session).
-# shellcheck disable=SC2016
-sed -i \
-    's|^LOGREADER="LANG=C /bin/journalctl -afb -p info -n1 -t sshd -o cat"$|LOGREADER="$SNAP/bin/sshguard-logreader -t sshd -t sshd-session"|' \
-    "$conf"
+    for part in "$a1" "$a2" "$a3" "$a_ed"; do
+        case "$part" in
+            ''|*[!0-9]*) return 0 ;;
+        esac
+    done
+    for part in "$b1" "$b2" "$b3" "$b_ed"; do
+        case "$part" in
+            ''|*[!0-9]*) return 1 ;;
+        esac
+    done
 
-# Era 1: migrate default FILES="/var/log/auth.log" on journal-only systems (e.g. Ubuntu Core).
-auth_log="${SSHGUARD_AUTH_LOG:-/var/log/auth.log}"
-if ! grep -q '^LOGREADER=' "$conf" && \
-   grep -q '^FILES="/var/log/auth\.log"$' "$conf" && \
-   [ ! -f "$auth_log" ]; then
+    if [ "$a1" -ne "$b1" ]; then
+        if [ "$a1" -lt "$b1" ]; then return 0; else return 1; fi
+    fi
+    if [ "$a2" -ne "$b2" ]; then
+        if [ "$a2" -lt "$b2" ]; then return 0; else return 1; fi
+    fi
+    if [ "$a3" -ne "$b3" ]; then
+        if [ "$a3" -lt "$b3" ]; then return 0; else return 1; fi
+    fi
+    if [ "$a_ed" -lt "$b_ed" ]; then return 0; else return 1; fi
+}
+
+get_active_line() {
+    grep "^$1=" "$2" 2>/dev/null | tail -n 1
+}
+
+files_equal() {
+    [ "$(cat "$1"; printf x)" = "$(cat "$2"; printf x)" ]
+}
+
+migrate_to_2_6_0_2() {
+    # Rename legacy whitelist/blacklist files without clobbering existing targets.
+    if [ -f "$SNAP_DATA/whitelist" ] && [ ! -e "$SNAP_DATA/friends" ]; then
+        mv "$SNAP_DATA/whitelist" "$SNAP_DATA/friends"
+    fi
+    if [ -f "$SNAP_DATA/blacklist" ] && [ ! -e "$SNAP_DATA/enemies" ]; then
+        mv "$SNAP_DATA/blacklist" "$SNAP_DATA/enemies"
+    fi
+
+    tmp=$(mktemp -d "$SNAP_DATA/.post-refresh.XXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+
+    cp "$conf" "$tmp/norm"
+
+    # Era 1-2: parsers/backends moved from $SNAP/libexec to $SNAP/usr/libexec.
+    # Keep literal $SNAP without expansion.
+    # shellcheck disable=SC2016
+    sed -i 's|\$SNAP/libexec/|\$SNAP/usr/libexec/|g' "$tmp/norm"
+
+    # Era 1-4: migrate unmodified default BACKEND to adaptive sshguard-fw wrapper.
     # shellcheck disable=SC2016
     sed -i \
-        's|^FILES="/var/log/auth\.log"$|#FILES="/var/log/auth.log"\nLOGREADER="$SNAP/bin/sshguard-logreader -t sshd -t sshd-session"|' \
-        "$conf"
+        -e 's|^BACKEND="\$SNAP/usr/libexec/sshg-fw-iptables"$|BACKEND="$SNAP/bin/sshguard-fw"|' \
+        -e 's|^BACKEND="\$SNAP/usr/libexec/sshg-fw-nft-sets"$|BACKEND="$SNAP/bin/sshguard-fw"|' \
+        "$tmp/norm"
+
+    # Era 2-4: migrate unmodified default LOGREADER to sshguard-logreader (adds sshd-session).
+    # shellcheck disable=SC2016
+    sed -i \
+        's|^LOGREADER="LANG=C /bin/journalctl -afb -p info -n1 -t sshd -o cat"$|LOGREADER="$SNAP/bin/sshguard-logreader -t sshd -t sshd-session"|' \
+        "$tmp/norm"
+
+    # Era 1: migrate default FILES="/var/log/auth.log" on journal-only systems (e.g. Ubuntu Core).
+    auth_log="${SSHGUARD_AUTH_LOG:-/var/log/auth.log}"
+    if ! grep -q '^LOGREADER=' "$tmp/norm" && \
+       grep -q '^FILES="/var/log/auth\.log"$' "$tmp/norm" && \
+       [ ! -f "$auth_log" ]; then
+        # shellcheck disable=SC2016
+        sed -i \
+            's|^FILES="/var/log/auth\.log"$|#FILES="/var/log/auth.log"\nLOGREADER="$SNAP/bin/sshguard-logreader -t sshd -t sshd-session"|' \
+            "$tmp/norm"
+    fi
+
+    # Era 1 & Era 4: disable PID_FILE so crashes/SIGKILL cannot block systemd restarts.
+    sed -i 's|^PID_FILE=|#PID_FILE=|' "$tmp/norm"
+
+    # Migrate legacy whitelist/blacklist paths when legacy files are no longer present.
+    if [ ! -e "$SNAP_DATA/whitelist" ]; then
+        # shellcheck disable=SC2016
+        sed -i \
+            -e 's|^WHITELIST_FILE="\$SNAP_DATA/whitelist"$|WHITELIST_FILE="$SNAP_DATA/friends"|' \
+            -e 's|^WHITELIST_FILE=\$SNAP_DATA/whitelist$|WHITELIST_FILE="$SNAP_DATA/friends"|' \
+            "$tmp/norm"
+    fi
+    if [ ! -e "$SNAP_DATA/blacklist" ]; then
+        # shellcheck disable=SC2016
+        sed -i \
+            -e 's|^BLACKLIST_FILE="\([0-9][0-9]*:\)\$SNAP_DATA/blacklist"$|BLACKLIST_FILE="\1$SNAP_DATA/enemies"|' \
+            -e 's|^BLACKLIST_FILE=\([0-9][0-9]*:\)\$SNAP_DATA/blacklist$|BLACKLIST_FILE=\1$SNAP_DATA/enemies|' \
+            "$tmp/norm"
+    fi
+
+    has_files=0
+    grep -q '^FILES=' "$tmp/norm" && has_files=1
+
+    # Preserve existing permissions on the rendered file without relying on chmod.
+    cp -p "$conf" "$tmp/merged"
+    cp "$tmpl" "$tmp/tmpl"
+    cp "$tmp/norm" "$tmp/norm.scan"
+    : > "$tmp/applied"
+
+    {
+        lineno=0
+        while IFS= read -r line || [ -n "$line" ]; do
+            lineno=$((lineno + 1))
+            case "$line" in
+                [A-Z]*=*)
+                    key=${line%%=*}
+                    case "$key" in
+                        *[!A-Z0-9_]*)
+                            printf '%s\n' "$line"
+                            continue
+                            ;;
+                    esac
+                    val=$(get_active_line "$key" "$tmp/norm")
+                    if [ "$key" = "LOGREADER" ] && [ -z "$val" ] && [ "$has_files" -eq 1 ]; then
+                        printf '#%s\n' "$line"
+                    elif [ -n "$val" ]; then
+                        printf '%s\n' "$val"
+                    else
+                        printf '%s\n' "$line"
+                    fi
+                    printf '%s\n' "$key" >> "$tmp/applied"
+                    ;;
+                \#[A-Z]*=*)
+                    rest=${line#\#}
+                    key=${rest%%=*}
+                    case "$key" in
+                        *[!A-Z0-9_]*)
+                            printf '%s\n' "$line"
+                            continue
+                            ;;
+                    esac
+                    if grep -q "^${key}=" "$tmpl"; then
+                        printf '%s\n' "$line"
+                    else
+                        val=$(get_active_line "$key" "$tmp/norm")
+                        if [ -n "$val" ]; then
+                            last_match=$(grep -n "^#${key}=" "$tmpl" | tail -n 1)
+                            last_lineno=${last_match%%:*}
+                            if [ "$lineno" = "$last_lineno" ]; then
+                                printf '%s\n' "$val"
+                                printf '%s\n' "$key" >> "$tmp/applied"
+                            else
+                                printf '%s\n' "$line"
+                            fi
+                        else
+                            printf '%s\n' "$line"
+                        fi
+                    fi
+                    ;;
+                *)
+                    printf '%s\n' "$line"
+                    ;;
+            esac
+        done < "$tmp/tmpl"
+
+        custom_header=0
+        while IFS= read -r nline || [ -n "$nline" ]; do
+            case "$nline" in
+                [A-Z]*=*)
+                    nkey=${nline%%=*}
+                    case "$nkey" in
+                        *[!A-Z0-9_]*) continue ;;
+                    esac
+                    if ! grep -qxF "$nkey" "$tmp/applied" 2>/dev/null; then
+                        if [ "$custom_header" -eq 0 ]; then
+                            printf '\n# Preserved custom settings\n'
+                            custom_header=1
+                        fi
+                        get_active_line "$nkey" "$tmp/norm"
+                        printf '%s\n' "$nkey" >> "$tmp/applied"
+                    fi
+                    ;;
+            esac
+        done < "$tmp/norm.scan"
+    } > "$tmp/merged"
+
+    if ! files_equal "$conf" "$tmp/merged"; then
+        if [ -e "$conf.bak" ]; then
+            mv -f "$conf.bak" "$conf.bak.1"
+        fi
+        cp -p "$conf" "$conf.bak"
+        mv -f "$tmp/merged" "$conf"
+    fi
+
+    rm -rf "$tmp"
+    trap - EXIT
+}
+
+cur_ver="0.0.0+0"
+if [ -f "$ver_file" ]; then
+    IFS= read -r cur_ver < "$ver_file" || true
 fi
 
-# Era 1 & Era 4: disable PID_FILE so crashes/SIGKILL cannot block systemd restarts.
-sed -i 's|^PID_FILE=|#PID_FILE=|' "$conf"
+if version_lt "$cur_ver" "2.6.0+2"; then
+    migrate_to_2_6_0_2
+fi
+
+# Future version-gated migrations append here, for example:
+# if version_lt "$cur_ver" "2.7.0+1"; then
+#     migrate_to_2_7_0_1
+# fi
+
+if version_lt "$cur_ver" "$target_ver"; then
+    printf '%s\n' "$target_ver" > "$ver_file"
+fi
