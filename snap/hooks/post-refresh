@@ -7,41 +7,174 @@ if [ -n "${SNAP:-}" ]; then
 fi
 
 conf="$SNAP_DATA/sshguard.conf"
+tmpl="$SNAP/etc/sshguard/sshguard.conf"
+
 if [ ! -f "$conf" ]; then
-    cp "$SNAP/etc/sshguard/sshguard.conf" "$conf"
+    cp "$tmpl" "$conf"
 fi
 if [ ! -f "$SNAP_DATA/friends" ] && [ ! -f "$SNAP_DATA/whitelist" ]; then
     cp "$SNAP/etc/sshguard/whitelist" "$SNAP_DATA/friends"
 fi
 
+# Rename legacy whitelist/blacklist files without clobbering existing targets.
+if [ -f "$SNAP_DATA/whitelist" ] && [ ! -e "$SNAP_DATA/friends" ]; then
+    mv "$SNAP_DATA/whitelist" "$SNAP_DATA/friends"
+fi
+if [ -f "$SNAP_DATA/blacklist" ] && [ ! -e "$SNAP_DATA/enemies" ]; then
+    mv "$SNAP_DATA/blacklist" "$SNAP_DATA/enemies"
+fi
+
+tmp=$(mktemp -d "$SNAP_DATA/.post-refresh.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+cp "$conf" "$tmp/norm"
+
 # Era 1-2: parsers/backends moved from $SNAP/libexec to $SNAP/usr/libexec.
 # Keep literal $SNAP without expansion.
 # shellcheck disable=SC2016
-sed -i 's|\$SNAP/libexec/|\$SNAP/usr/libexec/|g' "$conf"
+sed -i 's|\$SNAP/libexec/|\$SNAP/usr/libexec/|g' "$tmp/norm"
 
 # Era 1-4: migrate unmodified default BACKEND to adaptive sshguard-fw wrapper.
 # shellcheck disable=SC2016
 sed -i \
     -e 's|^BACKEND="\$SNAP/usr/libexec/sshg-fw-iptables"$|BACKEND="$SNAP/bin/sshguard-fw"|' \
     -e 's|^BACKEND="\$SNAP/usr/libexec/sshg-fw-nft-sets"$|BACKEND="$SNAP/bin/sshguard-fw"|' \
-    "$conf"
+    "$tmp/norm"
 
 # Era 2-4: migrate unmodified default LOGREADER to sshguard-logreader (adds sshd-session).
 # shellcheck disable=SC2016
 sed -i \
     's|^LOGREADER="LANG=C /bin/journalctl -afb -p info -n1 -t sshd -o cat"$|LOGREADER="$SNAP/bin/sshguard-logreader -t sshd -t sshd-session"|' \
-    "$conf"
+    "$tmp/norm"
 
 # Era 1: migrate default FILES="/var/log/auth.log" on journal-only systems (e.g. Ubuntu Core).
 auth_log="${SSHGUARD_AUTH_LOG:-/var/log/auth.log}"
-if ! grep -q '^LOGREADER=' "$conf" && \
-   grep -q '^FILES="/var/log/auth\.log"$' "$conf" && \
+if ! grep -q '^LOGREADER=' "$tmp/norm" && \
+   grep -q '^FILES="/var/log/auth\.log"$' "$tmp/norm" && \
    [ ! -f "$auth_log" ]; then
     # shellcheck disable=SC2016
     sed -i \
         's|^FILES="/var/log/auth\.log"$|#FILES="/var/log/auth.log"\nLOGREADER="$SNAP/bin/sshguard-logreader -t sshd -t sshd-session"|' \
-        "$conf"
+        "$tmp/norm"
 fi
 
 # Era 1 & Era 4: disable PID_FILE so crashes/SIGKILL cannot block systemd restarts.
-sed -i 's|^PID_FILE=|#PID_FILE=|' "$conf"
+sed -i 's|^PID_FILE=|#PID_FILE=|' "$tmp/norm"
+
+# Migrate legacy whitelist/blacklist paths when legacy files are no longer present.
+if [ ! -e "$SNAP_DATA/whitelist" ]; then
+    # shellcheck disable=SC2016
+    sed -i \
+        -e 's|^WHITELIST_FILE="\$SNAP_DATA/whitelist"$|WHITELIST_FILE="$SNAP_DATA/friends"|' \
+        -e 's|^WHITELIST_FILE=\$SNAP_DATA/whitelist$|WHITELIST_FILE="$SNAP_DATA/friends"|' \
+        "$tmp/norm"
+fi
+if [ ! -e "$SNAP_DATA/blacklist" ]; then
+    # shellcheck disable=SC2016
+    sed -i \
+        -e 's|^BLACKLIST_FILE="\([0-9][0-9]*:\)\$SNAP_DATA/blacklist"$|BLACKLIST_FILE="\1$SNAP_DATA/enemies"|' \
+        -e 's|^BLACKLIST_FILE=\([0-9][0-9]*:\)\$SNAP_DATA/blacklist$|BLACKLIST_FILE=\1$SNAP_DATA/enemies|' \
+        "$tmp/norm"
+fi
+
+get_active_line() {
+    grep "^$1=" "$2" 2>/dev/null | tail -n 1
+}
+
+files_equal() {
+    [ "$(cat "$1"; printf x)" = "$(cat "$2"; printf x)" ]
+}
+
+has_files=0
+grep -q '^FILES=' "$tmp/norm" && has_files=1
+
+# Preserve existing permissions on the rendered file without relying on chmod.
+cp -p "$conf" "$tmp/merged"
+cp "$tmpl" "$tmp/tmpl"
+cp "$tmp/norm" "$tmp/norm.scan"
+: > "$tmp/applied"
+
+{
+    lineno=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        lineno=$((lineno + 1))
+        case "$line" in
+            [A-Z]*=*)
+                key=${line%%=*}
+                case "$key" in
+                    *[!A-Z0-9_]*)
+                        printf '%s\n' "$line"
+                        continue
+                        ;;
+                esac
+                val=$(get_active_line "$key" "$tmp/norm")
+                if [ "$key" = "LOGREADER" ] && [ -z "$val" ] && [ "$has_files" -eq 1 ]; then
+                    printf '#%s\n' "$line"
+                elif [ -n "$val" ]; then
+                    printf '%s\n' "$val"
+                else
+                    printf '%s\n' "$line"
+                fi
+                printf '%s\n' "$key" >> "$tmp/applied"
+                ;;
+            \#[A-Z]*=*)
+                rest=${line#\#}
+                key=${rest%%=*}
+                case "$key" in
+                    *[!A-Z0-9_]*)
+                        printf '%s\n' "$line"
+                        continue
+                        ;;
+                esac
+                if grep -q "^${key}=" "$tmpl"; then
+                    printf '%s\n' "$line"
+                else
+                    val=$(get_active_line "$key" "$tmp/norm")
+                    if [ -n "$val" ]; then
+                        last_match=$(grep -n "^#${key}=" "$tmpl" | tail -n 1)
+                        last_lineno=${last_match%%:*}
+                        if [ "$lineno" = "$last_lineno" ]; then
+                            printf '%s\n' "$val"
+                            printf '%s\n' "$key" >> "$tmp/applied"
+                        else
+                            printf '%s\n' "$line"
+                        fi
+                    else
+                        printf '%s\n' "$line"
+                    fi
+                fi
+                ;;
+            *)
+                printf '%s\n' "$line"
+                ;;
+        esac
+    done < "$tmp/tmpl"
+
+    custom_header=0
+    while IFS= read -r nline || [ -n "$nline" ]; do
+        case "$nline" in
+            [A-Z]*=*)
+                nkey=${nline%%=*}
+                case "$nkey" in
+                    *[!A-Z0-9_]*) continue ;;
+                esac
+                if ! grep -qxF "$nkey" "$tmp/applied" 2>/dev/null; then
+                    if [ "$custom_header" -eq 0 ]; then
+                        printf '\n# Preserved custom settings\n'
+                        custom_header=1
+                    fi
+                    get_active_line "$nkey" "$tmp/norm"
+                    printf '%s\n' "$nkey" >> "$tmp/applied"
+                fi
+                ;;
+        esac
+    done < "$tmp/norm.scan"
+} > "$tmp/merged"
+
+if ! files_equal "$conf" "$tmp/merged"; then
+    if [ -e "$conf.bak" ]; then
+        mv -f "$conf.bak" "$conf.bak.1"
+    fi
+    cp -p "$conf" "$conf.bak"
+    mv -f "$tmp/merged" "$conf"
+fi
