@@ -1,5 +1,5 @@
 name: sshguard-robertliu
-version: '2.6.0+1'
+version: '2.6.0+2'
 summary: Protects from brute force attacks against ssh
 description: |
   Protects networked hosts from the today's widespread

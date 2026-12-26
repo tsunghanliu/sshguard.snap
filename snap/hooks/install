@@ -13,3 +13,7 @@ fi
 if [ ! -f "$SNAP_DATA/friends" ] && [ ! -f "$SNAP_DATA/whitelist" ]; then
     cp "$SNAP/etc/sshguard/whitelist" "$SNAP_DATA/friends"
 fi
+
+if [ ! -f "$SNAP_DATA/.migration-version" ]; then
+    printf '%s\n' "${SNAP_VERSION:-2.6.0+2}" > "$SNAP_DATA/.migration-version"
+fi
