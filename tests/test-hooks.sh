@@ -51,50 +51,136 @@ if MOCK_CFG_debug="maybe" "$REPO_ROOT/snap/hooks/configure" 2>/dev/null; then ex
 
 # 3. post-refresh Era 1 (UC journal-only vs classic host with /var/log/auth.log)
 for flavor in uc classic; do
-    d="$TMP/era1-$flavor"; mkdir -p "$d"; touch "$d/whitelist"
+    d="$TMP/era1-$flavor"; mkdir -p "$d"
+    printf '127.0.0.0/8\n10.0.0.5\n' > "$d/whitelist"
     printf 'BACKEND="$SNAP/libexec/sshg-fw-iptables"\nFILES="/var/log/auth.log"\nPID_FILE="$SNAP_DATA/sshguard.pid"\nWHITELIST_FILE="$SNAP_DATA/whitelist"\n' > "$d/sshguard.conf"
     auth_path="$TMP/nonexistent-auth.log"
     [ "$flavor" = "classic" ] && { auth_path="$d/auth.log"; touch "$auth_path"; }
     SNAP_DATA="$d" SSHGUARD_AUTH_LOG="$auth_path" "$REPO_ROOT/snap/hooks/post-refresh"
+    # Latest template applied + backup created + whitelist renamed to friends
+    test ! -e "$d/whitelist"
+    test -f "$d/friends"
+    assert_grep '10.0.0.5' "$d/friends"
+    test -f "$d/sshguard.conf.bak"
+    assert_grep 'BACKEND="$SNAP/libexec/sshg-fw-iptables"' "$d/sshguard.conf.bak"
     assert_grep 'BACKEND="$SNAP/bin/sshguard-fw"' "$d/sshguard.conf"
+    assert_grep 'BLOCK_TIME_MULTIPLIER=2' "$d/sshguard.conf"
     assert_grep '#PID_FILE="$SNAP_DATA/sshguard.pid"' "$d/sshguard.conf"
-    assert_grep 'WHITELIST_FILE="$SNAP_DATA/whitelist"' "$d/sshguard.conf"
+    assert_grep '#BLACKLIST_FILE=90:$SNAP_DATA/enemies' "$d/sshguard.conf"
+    assert_grep 'WHITELIST_FILE="$SNAP_DATA/friends"' "$d/sshguard.conf"
+    assert_grep '#STATS_DIR="/var/metrics"' "$d/sshguard.conf"
     if [ "$flavor" = "uc" ]; then
         assert_grep 'LOGREADER="$SNAP/bin/sshguard-logreader -t sshd -t sshd-session"' "$d/sshguard.conf"
-        assert_grep '#FILES="/var/log/auth.log"' "$d/sshguard.conf"
+        assert_grep '#FILES="/var/log/auth.log' "$d/sshguard.conf"
+        cmp -s "$SNAP/etc/sshguard/sshguard.conf" "$d/sshguard.conf"
     else
         assert_grep 'FILES="/var/log/auth.log"' "$d/sshguard.conf"
-        assert_not_grep 'LOGREADER=' "$d/sshguard.conf"
+        assert_grep '#LOGREADER="$SNAP/bin/sshguard-logreader -t sshd -t sshd-session"' "$d/sshguard.conf"
+        if grep -q '^LOGREADER=' "$d/sshguard.conf"; then exit 1; fi
     fi
+    # Idempotent rerun does not modify config or rotate backup to .bak.1
+    cp "$d/sshguard.conf" "$d/after1"
+    SNAP_DATA="$d" SSHGUARD_AUTH_LOG="$auth_path" "$REPO_ROOT/snap/hooks/post-refresh"
+    cmp -s "$d/after1" "$d/sshguard.conf"
+    test ! -e "$d/sshguard.conf.bak.1"
 done
 
-# 4. post-refresh Eras 2, 3, 4 + idempotency
+# 4. post-refresh Eras 2, 3, 4 + idempotency + blacklist->enemies rename
 for era in era2 era3 era4; do
-    d="$TMP/$era"; mkdir -p "$d"; touch "$d/friends"
+    d="$TMP/$era"; mkdir -p "$d"
+    printf '127.0.0.0/8\n' > "$d/whitelist"
+    printf '1700000000|100|4|198.51.100.10\n' > "$d/blacklist"
     case "$era" in
-        era2) b='$SNAP/libexec/sshg-fw-iptables'; p='#PID_FILE="$SNAP_DATA/sshguard.pid"' ;;
-        era3) b='$SNAP/usr/libexec/sshg-fw-iptables'; p='#PID_FILE="$SNAP_DATA/sshguard.pid"' ;;
-        era4) b='$SNAP/usr/libexec/sshg-fw-nft-sets'; p='PID_FILE="$SNAP_DATA/sshguard.pid"' ;;
+        era2) b='$SNAP/libexec/sshg-fw-iptables'; p='#PID_FILE="$SNAP_DATA/sshguard.pid"'; bl='BLACKLIST_FILE=120:$SNAP_DATA/blacklist' ;;
+        era3) b='$SNAP/usr/libexec/sshg-fw-iptables'; p='#PID_FILE="$SNAP_DATA/sshguard.pid"'; bl='BLACKLIST_FILE="120:$SNAP_DATA/blacklist"' ;;
+        era4) b='$SNAP/usr/libexec/sshg-fw-nft-sets'; p='PID_FILE="$SNAP_DATA/sshguard.pid"'; bl='#BLACKLIST_FILE=90:$SNAP_DATA/blacklist' ;;
     esac
-    printf 'BACKEND="%s"\nLOGREADER="LANG=C /bin/journalctl -afb -p info -n1 -t sshd -o cat"\n%s\nTHRESHOLD=40\n' "$b" "$p" > "$d/sshguard.conf"
+    printf 'BACKEND="%s"\nLOGREADER="LANG=C /bin/journalctl -afb -p info -n1 -t sshd -o cat"\n%s\n%s\nWHITELIST_FILE="$SNAP_DATA/whitelist"\nTHRESHOLD=40\n' "$b" "$p" "$bl" > "$d/sshguard.conf"
     SNAP_DATA="$d" "$REPO_ROOT/snap/hooks/post-refresh"
+    test ! -e "$d/whitelist" && test -f "$d/friends"
+    test ! -e "$d/blacklist" && test -f "$d/enemies"
+    assert_grep '198.51.100.10' "$d/enemies"
+    test -f "$d/sshguard.conf.bak"
     cp "$d/sshguard.conf" "$d/after1"
     SNAP_DATA="$d" "$REPO_ROOT/snap/hooks/post-refresh"
     cmp -s "$d/after1" "$d/sshguard.conf"
+    test ! -e "$d/sshguard.conf.bak.1"
     assert_grep 'BACKEND="$SNAP/bin/sshguard-fw"' "$d/sshguard.conf"
     assert_grep 'LOGREADER="$SNAP/bin/sshguard-logreader -t sshd -t sshd-session"' "$d/sshguard.conf"
     assert_grep '#PID_FILE="$SNAP_DATA/sshguard.pid"' "$d/sshguard.conf"
+    assert_grep 'WHITELIST_FILE="$SNAP_DATA/friends"' "$d/sshguard.conf"
+    assert_grep 'BLOCK_TIME_MULTIPLIER=2' "$d/sshguard.conf"
     assert_grep 'THRESHOLD=40' "$d/sshguard.conf"
+    assert_grep '#BLACKLIST_FILE=90:/var/lib/sshguard/enemies' "$d/sshguard.conf"
+    case "$era" in
+        era2) assert_grep 'BLACKLIST_FILE=120:$SNAP_DATA/enemies' "$d/sshguard.conf" ;;
+        era3) assert_grep 'BLACKLIST_FILE="120:$SNAP_DATA/enemies"' "$d/sshguard.conf" ;;
+        era4) assert_grep '#BLACKLIST_FILE=90:$SNAP_DATA/enemies' "$d/sshguard.conf"
+              if grep -q '^BLACKLIST_FILE=' "$d/sshguard.conf"; then exit 1; fi ;;
+    esac
 done
 
-# 5. post-refresh preserves user-customized BACKEND and LOGREADER
+# 5. post-refresh preserves user-customized settings, dual LOGREADER+FILES, special chars, and unknown keys
 d="$TMP/custom"; mkdir -p "$d"; touch "$d/friends"
-printf 'BACKEND="/usr/local/bin/my-fw"\nLOGREADER="LANG=C /usr/bin/journalctl -afb -t sshd -t postfix -o cat"\n' > "$d/sshguard.conf"
+cat > "$d/sshguard.conf" <<'EOF'
+BACKEND="/usr/local/bin/my-fw"
+FILES="/var/log/apache2/access.log /var/log/nginx/access.log"
+LOGREADER="LANG=C /usr/bin/journalctl -afb -t sshd -t postfix -o cat"
+POST_PARSER="grep -v '1.2.3.4' | sed 's/a/b&c/'"
+CUSTOM_EXTRA="keep-me"
+EOF
 SNAP_DATA="$d" "$REPO_ROOT/snap/hooks/post-refresh"
 assert_grep 'BACKEND="/usr/local/bin/my-fw"' "$d/sshguard.conf"
+assert_grep 'FILES="/var/log/apache2/access.log /var/log/nginx/access.log"' "$d/sshguard.conf"
 assert_grep 'LOGREADER="LANG=C /usr/bin/journalctl -afb -t sshd -t postfix -o cat"' "$d/sshguard.conf"
+assert_grep "POST_PARSER=\"grep -v '1.2.3.4' | sed 's/a/b&c/'\"" "$d/sshguard.conf"
+assert_grep 'CUSTOM_EXTRA="keep-me"' "$d/sshguard.conf"
+# Idempotent with preserved custom key
+cp "$d/sshguard.conf" "$d/after1"
+SNAP_DATA="$d" "$REPO_ROOT/snap/hooks/post-refresh"
+cmp -s "$d/after1" "$d/sshguard.conf"
+test ! -e "$d/sshguard.conf.bak.1"
 
-# 6. interface hooks: auto-enable/start when both plugs connected, stop/disable on disconnect
+# 6. post-refresh does not clobber existing friends/enemies when legacy files also exist
+d="$TMP/conflict"; mkdir -p "$d"
+echo "legacy-wl" > "$d/whitelist"
+echo "existing-friends" > "$d/friends"
+echo "legacy-bl" > "$d/blacklist"
+echo "existing-enemies" > "$d/enemies"
+printf 'WHITELIST_FILE="$SNAP_DATA/whitelist"\nBLACKLIST_FILE=90:$SNAP_DATA/blacklist\n' > "$d/sshguard.conf"
+SNAP_DATA="$d" "$REPO_ROOT/snap/hooks/post-refresh"
+assert_grep 'existing-friends' "$d/friends"
+assert_grep 'legacy-wl' "$d/whitelist"
+assert_grep 'existing-enemies' "$d/enemies"
+assert_grep 'legacy-bl' "$d/blacklist"
+assert_grep 'WHITELIST_FILE="$SNAP_DATA/whitelist"' "$d/sshguard.conf"
+assert_grep 'BLACKLIST_FILE=90:$SNAP_DATA/blacklist' "$d/sshguard.conf"
+
+# 7. post-refresh backup rotation: .bak -> .bak.1 (overwriting old .bak.1) and no backup when unchanged
+d="$TMP/backup"; mkdir -p "$d"; touch "$d/friends"
+cp "$SNAP/etc/sshguard/sshguard.conf" "$d/sshguard.conf"
+SNAP_DATA="$d" "$REPO_ROOT/snap/hooks/post-refresh"
+test ! -e "$d/sshguard.conf.bak"
+test ! -e "$d/sshguard.conf.bak.1"
+
+printf '# v1 legacy\nTHRESHOLD=31\n' > "$d/sshguard.conf"
+SNAP_DATA="$d" "$REPO_ROOT/snap/hooks/post-refresh"
+assert_grep '# v1 legacy' "$d/sshguard.conf.bak"
+test ! -e "$d/sshguard.conf.bak.1"
+
+printf '# v2 legacy\nTHRESHOLD=32\n' > "$d/sshguard.conf"
+SNAP_DATA="$d" "$REPO_ROOT/snap/hooks/post-refresh"
+assert_grep '# v2 legacy' "$d/sshguard.conf.bak"
+assert_grep '# v1 legacy' "$d/sshguard.conf.bak.1"
+
+printf '# v3 legacy\nTHRESHOLD=33\n' > "$d/sshguard.conf"
+SNAP_DATA="$d" "$REPO_ROOT/snap/hooks/post-refresh"
+assert_grep '# v3 legacy' "$d/sshguard.conf.bak"
+assert_grep '# v2 legacy' "$d/sshguard.conf.bak.1"
+assert_not_grep '# v1 legacy' "$d/sshguard.conf.bak.1"
+assert_grep 'THRESHOLD=33' "$d/sshguard.conf"
+
+# 8. interface hooks: auto-enable/start when both plugs connected, stop/disable on disconnect
 MOCK_PLUG_firewall_control=1 MOCK_PLUG_log_observe=0 MOCK_CTL_LOG="$TMP/ctl.log" \
     "$REPO_ROOT/snap/hooks/connect-plug-firewall-control"
 test ! -f "$TMP/ctl.log"
